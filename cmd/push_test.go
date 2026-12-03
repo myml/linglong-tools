@@ -7,6 +7,9 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
 	"testing"
 
 	"github.com/myml/linglong-tools/v2/pkg/types"
@@ -70,4 +73,61 @@ func TestPushRun(t *testing.T) {
 	// 开始http服务
 	err := server.ListenAndServe()
 	assert.ErrorIs(err, http.ErrServerClosed)
+}
+
+// TestPushRunWithTrailingSlash 复现并验证结尾斜杠导致的 404 问题。
+// 同时覆盖服务部署在子路径下的场景。
+func TestPushRunWithTrailingSlash(t *testing.T) {
+	for _, prefix := range []string{"", "/linglong"} {
+		prefix := prefix
+		name := "root"
+		if prefix != "" {
+			name = "subpath"
+		}
+		t.Run(name, func(t *testing.T) {
+			assert := require.New(t)
+			var metaInfo types.LayerFileMetaInfo
+			metaInfo.Info.Appid = "test"
+			metaInfo.Info.Version = "1.0.0"
+			metaInfo.Info.Arch = append(metaInfo.Info.Arch, "amd64")
+			fname := genLayerFile(assert, metaInfo)
+			defer os.Remove(fname)
+
+			const (
+				fakeToken = "jwt_token_xxx"
+				taskID    = "upload_taskid_xxx"
+			)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				// 真实服务端会把 "//api/v1/..." 当作不存在的路径
+				if strings.HasPrefix(r.URL.Path, "//") {
+					http.NotFound(w, r)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				switch {
+				case r.Method == http.MethodPost && r.URL.Path == prefix+"/api/v1/sign-in":
+					// nolint
+					json.NewEncoder(w).Encode(map[string]interface{}{"data": map[string]string{"token": fakeToken}})
+				case r.Method == http.MethodPost && r.URL.Path == prefix+"/api/v1/upload-tasks":
+					// nolint
+					json.NewEncoder(w).Encode(map[string]interface{}{"data": map[string]string{"id": taskID}})
+				case r.Method == http.MethodPut && r.URL.Path == prefix+"/api/v1/upload-tasks/"+taskID+"/layer":
+				case r.Method == http.MethodGet && r.URL.Path == prefix+"/api/v1/upload-tasks/"+taskID+"/status":
+					// nolint
+					json.NewEncoder(w).Encode(map[string]interface{}{"data": map[string]string{"status": string(UploadTaskStatusComplete)}})
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer srv.Close()
+
+			args := PushArgs{
+				File:        fname,
+				RepoUrl:     srv.URL + prefix + "/",
+				RepoName:    DefaultRepoName,
+				RepoChannel: DefaultChannel,
+			}
+			assert.NoError(PushRun(context.Background(), args))
+		})
+	}
 }

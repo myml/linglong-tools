@@ -15,6 +15,7 @@ import (
 	"log"
 	"mime/multipart"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"time"
@@ -117,7 +118,10 @@ func pushTarStream(ctx context.Context, args PushArgs, input io.Reader, ref stri
 				return
 			}
 		}()
-		reqUrl := fmt.Sprintf("%s/api/v1/upload-tasks/%s/tar", args.RepoUrl, *newTaskResp.Data.Id)
+		reqUrl, err := url.JoinPath(args.RepoUrl, "api", "v1", "upload-tasks", *newTaskResp.Data.Id, "tar")
+		if err != nil {
+			return fmt.Errorf("build upload url: %w", err)
+		}
 		req, err := http.NewRequest(http.MethodPut, reqUrl, r)
 		if err != nil {
 			return fmt.Errorf("create http request: %w", err)
@@ -320,7 +324,10 @@ func pushLayer(ctx context.Context, args PushArgs) error {
 				return
 			}
 		}()
-		reqUrl := fmt.Sprintf("%s/api/v1/upload-tasks/%s/layer", args.RepoUrl, *newTaskResp.Data.Id)
+		reqUrl, err := url.JoinPath(args.RepoUrl, "api", "v1", "upload-tasks", *newTaskResp.Data.Id, "layer")
+		if err != nil {
+			return fmt.Errorf("build upload url: %w", err)
+		}
 		req, err := http.NewRequest(http.MethodPut, reqUrl, r)
 		if err != nil {
 			return fmt.Errorf("create http request: %w", err)
@@ -390,6 +397,13 @@ func pushUab(ctx context.Context, args PushArgs) error {
 }
 
 func PushRun(ctx context.Context, args PushArgs) error {
+	// 归一化仓库地址：OpenAPI 生成的客户端是直接用 base URL 拼接 "/api/v1/..." 的
+	u, err := parseRepoURL(args.RepoUrl)
+	if err != nil {
+		return err
+	}
+	args.RepoUrl = u.String()
+
 	switch ext := filepath.Ext(args.File); ext {
 	case ".layer":
 		return pushLayer(ctx, args)
