@@ -216,7 +216,18 @@ func (u *UAB) AppInfo() (types.LayerInfo, error) {
 		}
 	}
 
-	return types.LayerInfo{}, errors.New("couldn't find app layer in layers")
+	if len(u.metadata.Layers) != 1 {
+		return types.LayerInfo{}, fmt.Errorf(
+			"couldn't find app layer and runtime-only UAB contains %d layers, expected 1",
+			len(u.metadata.Layers),
+		)
+	}
+
+	if u.metadata.Layers[0].Info.Kind == "runtime" {
+		return u.metadata.Layers[0].Info, nil
+	}
+
+	return types.LayerInfo{}, errors.New("couldn't find app or runtime layer in layers")
 }
 
 func (u *UAB) AppLayerPath() (string, error) {

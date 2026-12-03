@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/myml/linglong-tools/v2/pkg/types"
 	"github.com/stretchr/testify/require"
 	"github.com/stretchr/testify/suite"
 )
@@ -318,6 +319,78 @@ func generateMinimalBundle(root string) (string, error) {
 	}
 
 	return bundleFile, nil
+}
+
+func TestAppInfo(t *testing.T) {
+	runtimeLayer := types.UABLayerInfo{Info: types.LayerInfo{
+		ID:     "org.deepin.runtime",
+		Kind:   "runtime",
+		Module: "binary",
+	}}
+	appLayer := types.UABLayerInfo{Info: types.LayerInfo{
+		ID:     "org.deepin.app",
+		Kind:   "app",
+		Module: "binary",
+	}}
+	baseLayer := types.UABLayerInfo{Info: types.LayerInfo{
+		ID:     "org.deepin.base",
+		Kind:   "base",
+		Module: "binary",
+	}}
+
+	t.Run("prefers app layer", func(t *testing.T) {
+		u := &UAB{metadata: types.UABFileMetaInfo{
+			Layers: []types.UABLayerInfo{runtimeLayer, appLayer},
+		}}
+
+		info, err := u.AppInfo()
+		require.NoError(t, err)
+		require.Equal(t, appLayer.Info, info)
+
+		path, err := u.AppLayerPath()
+		require.NoError(t, err)
+		require.Equal(t, filepath.Join("layers", "org.deepin.app", "binary"), path)
+	})
+
+	t.Run("uses sole runtime layer", func(t *testing.T) {
+		u := &UAB{metadata: types.UABFileMetaInfo{
+			Layers: []types.UABLayerInfo{runtimeLayer},
+		}}
+
+		info, err := u.AppInfo()
+		require.NoError(t, err)
+		require.Equal(t, runtimeLayer.Info, info)
+
+		path, err := u.AppLayerPath()
+		require.NoError(t, err)
+		require.Equal(t, filepath.Join("layers", "org.deepin.runtime", "binary"), path)
+	})
+
+	t.Run("rejects multiple layers without app", func(t *testing.T) {
+		u := &UAB{metadata: types.UABFileMetaInfo{
+			Layers: []types.UABLayerInfo{baseLayer, runtimeLayer},
+		}}
+
+		_, err := u.AppInfo()
+		require.Error(t, err)
+
+		path, err := u.AppLayerPath()
+		require.Error(t, err)
+		require.Empty(t, path)
+	})
+
+	t.Run("rejects bundle without app or runtime layer", func(t *testing.T) {
+		u := &UAB{metadata: types.UABFileMetaInfo{
+			Layers: []types.UABLayerInfo{baseLayer},
+		}}
+
+		_, err := u.AppInfo()
+		require.Error(t, err)
+
+		path, err := u.AppLayerPath()
+		require.Error(t, err)
+		require.Empty(t, path)
+	})
 }
 
 func (suite *UABTestSuite) TestExtract() {
