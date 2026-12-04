@@ -20,6 +20,8 @@ import (
 	"path/filepath"
 	"time"
 
+	securejoin "github.com/cyphar/filepath-securejoin"
+
 	"github.com/myml/linglong-tools/v2/internal/apiserver"
 	"github.com/myml/linglong-tools/v2/pkg/layer"
 	"github.com/myml/linglong-tools/v2/pkg/tarutils"
@@ -77,6 +79,15 @@ type PushArgs struct {
 	RepoName    string
 	RepoChannel string
 	PrintStatus bool
+}
+
+// layerArch 取层信息中的架构，空列表时返回错误而不是 panic。
+func layerArch(arch []string) (string, error) {
+	if len(arch) == 0 {
+		return "", errors.New("layer info contains no arch")
+	}
+
+	return arch[0], nil
 }
 
 // 推送tar流数据
@@ -178,11 +189,16 @@ func pushDirectory(ctx context.Context, args PushArgs, directory string) error {
 	if info.Appid == "" {
 		info.Appid = info.ID
 	}
+	arch, err := layerArch(info.Arch)
+	if err != nil {
+		return fmt.Errorf("get layer arch: %w", err)
+	}
+
 	ref := fmt.Sprintf("%v/%v/%v/%v/%v",
 		args.RepoChannel,
 		info.ID,
 		info.Version,
-		info.Arch[0],
+		arch,
 		info.Module,
 	)
 	r, err := tarutils.CreateTarStream(directory)
@@ -280,11 +296,16 @@ func pushLayer(ctx context.Context, args PushArgs) error {
 	if err != nil {
 		return fmt.Errorf("init api: %w", err)
 	}
+	arch, err := layerArch(info.Info.Arch)
+	if err != nil {
+		return fmt.Errorf("get layer arch: %w", err)
+	}
+
 	ref := fmt.Sprintf("%v/%v/%v/%v/%v",
 		args.RepoChannel,
 		info.Info.Appid,
 		info.Info.Version,
-		info.Info.Arch[0],
+		arch,
 		info.Info.Module,
 	)
 	log.Println(UploadTaskStatusCreating)
@@ -304,6 +325,8 @@ func pushLayer(ctx context.Context, args PushArgs) error {
 		if err != nil {
 			return fmt.Errorf("open tgz file: %w", err)
 		}
+		defer func() { _ = f.Close() }()
+
 		r, w := io.Pipe()
 		m := multipart.NewWriter(w)
 		contentType := m.FormDataContentType()
@@ -389,7 +412,13 @@ func pushUab(ctx context.Context, args PushArgs) error {
 	if err != nil {
 		return fmt.Errorf("extract uab file: %w", err)
 	}
-	err = pushDirectory(ctx, args, filepath.Join(tmpDir, appLayerPath))
+	// appLayerPath 来自 UAB 元信息，erofs 还可能把 layers/<id>/<module>
+	// 预置成符号链接；必须在 tmpDir 内解析，避免把本机目录打包上传。
+	appLayerDir, err := securejoin.SecureJoin(tmpDir, appLayerPath)
+	if err != nil {
+		return fmt.Errorf("resolve app layer path: %w", err)
+	}
+	err = pushDirectory(ctx, args, appLayerDir)
 	if err != nil {
 		return fmt.Errorf("push extracted files: %w", err)
 	}

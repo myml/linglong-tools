@@ -73,7 +73,9 @@ func preSignDiectory(dir string) error {
 	}
 	for i := range files {
 		name := files[i].Name()
-		if len(name) <= 2 {
+		// 以 "." 开头的名字（"."、".."、"..bashrc"）会把 tierDir 解析到
+		// 父目录，进而把文件 rename 出用户指定目录，必须跳过。
+		if len(name) <= 2 || name[0] == '.' {
 			continue
 		}
 		tierDir, tierName := filepath.Join(dir, name[:2]), name[2:]
