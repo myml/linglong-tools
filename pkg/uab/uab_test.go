@@ -2,13 +2,17 @@ package uab
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"debug/elf"
 	"encoding/binary"
+	"encoding/hex"
 	"fmt"
+	"io"
 	"math/rand"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/myml/linglong-tools/v2/pkg/types"
@@ -17,8 +21,10 @@ import (
 )
 
 const (
-	letterBytes  = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
-	testMetaJson = `{
+	letterBytes = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+	// testMetaDigest 是 testMetaJson 中的占位 digest，生成时会替换为真实 bundle 的 sha256。
+	testMetaDigest = "7ffaf77c13d8fe94f824a9974e5f30911429df52825ba624a3b70b91b8f67876"
+	testMetaJson   = `{
     "digest": "7ffaf77c13d8fe94f824a9974e5f30911429df52825ba624a3b70b91b8f67876",
     "layers": [
         {
@@ -98,10 +104,18 @@ func generateMinimalUAB(root string, bundle string) (string, error) {
 		return "", fmt.Errorf("stat bundle: %w", err)
 	}
 
+	bundleDigest, err := sha256File(bundle)
+	if err != nil {
+		return "", err
+	}
+
+	// 让 meta 声明的 digest 与真实 bundle 一致，否则解压时的完整性校验会拒绝它。
+	metaJSON := strings.Replace(testMetaJson, testMetaDigest, bundleDigest, 1)
+
 	var STOffset uint64 = 64
 
 	bundleSize := uint64(info.Size())
-	metaSize := uint64(len(testMetaJson))
+	metaSize := uint64(len(metaJSON))
 	STOffset += (bundleSize + metaSize)
 
 	bundleSection := "linglong.bundle\x00"
@@ -193,7 +207,7 @@ func generateMinimalUAB(root string, bundle string) (string, error) {
 	}
 
 	// Write data of linglong.meta
-	_, err = file.WriteString(testMetaJson)
+	_, err = file.WriteString(metaJSON)
 	if err != nil {
 		return "", fmt.Errorf("failed to write meta data to uab: %w", err)
 	}
@@ -439,8 +453,10 @@ func (suite *UABTestSuite) TestInsertSign() {
 	assert.NoError(err)
 	assert.Equal([]byte("hello sign"), content)
 
+	// 这里的 bundle 是随机字节，不含 layers/ 层目录，完整性校验会拒绝解压。
 	bundleDir := suite.T().TempDir()
-	assert.NoError(u.Extract(bundleDir))
+	err = u.Extract(bundleDir)
+	assert.ErrorContains(err, "layers")
 }
 
 func (suite *UABTestSuite) TestUpdateSignResize() {
@@ -520,4 +536,20 @@ func TestUABTestSuite(t *testing.T) {
 	uabSuite.TmpUAB = testUAB
 
 	suite.Run(t, uabSuite)
+}
+
+// sha256File 计算文件的 sha256 十六进制摘要。
+func sha256File(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", fmt.Errorf("open %s: %w", path, err)
+	}
+	defer func() { _ = f.Close() }()
+
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", fmt.Errorf("hash %s: %w", path, err)
+	}
+
+	return hex.EncodeToString(h.Sum(nil)), nil
 }

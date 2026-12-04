@@ -1,6 +1,7 @@
 package uab
 
 import (
+	"bytes"
 	"debug/elf"
 	"encoding/json"
 	"errors"
@@ -29,6 +30,8 @@ const (
 type UAB struct {
 	path     string
 	metadata types.UABFileMetaInfo
+	// rawInfos 保存 meta.layers[i].info 的原始 JSON，用于和层内 info.json 逐字段比对。
+	rawInfos []map[string]any
 }
 
 func Open(file string) (*UAB, error) {
@@ -36,30 +39,31 @@ func Open(file string) (*UAB, error) {
 		return nil, fmt.Errorf("%s isn't a UAB file", file)
 	}
 
-	meta, err := readMetaInfo(file)
+	meta, rawInfos, err := readMetaInfo(file)
 	if err != nil {
 		return nil, err
 	}
 
-	return &UAB{path: file, metadata: meta}, nil
+	return &UAB{path: file, metadata: meta, rawInfos: rawInfos}, nil
 }
 
-func readMetaInfo(path string) (types.UABFileMetaInfo, error) {
+func readMetaInfo(path string) (types.UABFileMetaInfo, []map[string]any, error) {
 	var meta types.UABFileMetaInfo
+	var rawInfos []map[string]any
 
 	f, err := elf.Open(path)
 	if err != nil {
-		return meta, fmt.Errorf("open elf %s: %w", path, err)
+		return meta, nil, fmt.Errorf("open elf %s: %w", path, err)
 	}
 	defer func() { _ = f.Close() }()
 
 	section := f.Section(metaSectionName)
 	if section == nil {
-		return meta, fmt.Errorf("no %s section", metaSectionName)
+		return meta, nil, fmt.Errorf("no %s section", metaSectionName)
 	}
 
 	if section.Size > maxMetaSize {
-		return meta, fmt.Errorf(
+		return meta, nil, fmt.Errorf(
 			"%s section is too large: %d bytes, limit is %d bytes",
 			metaSectionName, section.Size, maxMetaSize,
 		)
@@ -69,11 +73,11 @@ func readMetaInfo(path string) (types.UABFileMetaInfo, error) {
 	// section.Offset + section.Size 溢出。
 	fileInfo, err := os.Stat(path)
 	if err != nil {
-		return meta, fmt.Errorf("stat uab file %s: %w", path, err)
+		return meta, nil, fmt.Errorf("stat uab file %s: %w", path, err)
 	}
 	fileSize := uint64(fileInfo.Size())
 	if section.Offset > fileSize || section.Size > fileSize-section.Offset {
-		return meta, fmt.Errorf(
+		return meta, nil, fmt.Errorf(
 			"%s section is out of bounds: offset %d, size %d, file size %d",
 			metaSectionName, section.Offset, section.Size, fileSize,
 		)
@@ -81,14 +85,41 @@ func readMetaInfo(path string) (types.UABFileMetaInfo, error) {
 
 	data, err := io.ReadAll(section.Open())
 	if err != nil {
-		return meta, fmt.Errorf("read %s section: %w", metaSectionName, err)
+		return meta, nil, fmt.Errorf("read %s section: %w", metaSectionName, err)
 	}
 
 	if err := json.Unmarshal(data, &meta); err != nil {
-		return meta, fmt.Errorf("unmarshal %s section: %w", metaSectionName, err)
+		return meta, nil, fmt.Errorf("unmarshal %s section: %w", metaSectionName, err)
 	}
 
-	return meta, nil
+	rawInfos, err = decodeRawLayerInfos(data)
+	if err != nil {
+		return meta, nil, err
+	}
+
+	return meta, rawInfos, nil
+}
+
+// decodeRawLayerInfos 保留 meta.layers[].info 的原始字段，供与 info.json 比对。
+func decodeRawLayerInfos(data []byte) ([]map[string]any, error) {
+	var raw struct {
+		Layers []struct {
+			Info map[string]any `json:"info"`
+		} `json:"layers"`
+	}
+
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	if err := decoder.Decode(&raw); err != nil {
+		return nil, fmt.Errorf("decode raw %s layers: %w", metaSectionName, err)
+	}
+
+	infos := make([]map[string]any, 0, len(raw.Layers))
+	for i := range raw.Layers {
+		infos = append(infos, raw.Layers[i].Info)
+	}
+
+	return infos, nil
 }
 
 func (u *UAB) Close() error {
@@ -133,6 +164,12 @@ func (u *UAB) Extract(outputDir string) error {
 	if err != nil {
 		return err
 	}
+
+	// 【安全】校验 bundle 与 meta.digest 一致：两者不一致说明 UAB 被拼装或损坏
+	if err := u.verifyBundleDigest(bundle); err != nil {
+		return err
+	}
+
 	// 解压应用数据
 	fsck, err := erofs.NewErofsCmd()
 	if err != nil {
@@ -162,10 +199,12 @@ func (u *UAB) Extract(outputDir string) error {
 	}
 	defer func() { _ = outputRoot.Close() }()
 
+	// 【安全】确认 erofs 内的层目录与 info.json 确实对应 meta 声明的那一层，
+	// 否则签名会被写到错误的层上。
 	appLayerDir := filepath.Join(outputDir, appLayerPath)
-	appLayer, err := outputRoot.MkdirAll(appLayerPath, 0o755)
+	appLayer, err := u.openAppLayer(outputRoot)
 	if err != nil {
-		return fmt.Errorf("open app layer dir %s: %w", appLayerDir, err)
+		return fmt.Errorf("verify app layer %s: %w", appLayerDir, err)
 	}
 	defer func() { _ = appLayer.Close() }()
 
@@ -253,37 +292,51 @@ func (u *UAB) SignSize() uint64 {
 }
 
 func (u *UAB) AppInfo() (types.LayerInfo, error) {
-	appCount := 0
-	appIndex := -1
-	for i := range u.metadata.Layers {
-		if u.metadata.Layers[i].Info.Kind == "app" {
-			appCount++
-			appIndex = i
-		}
+	index, err := u.appLayerIndex()
+	if err != nil {
+		return types.LayerInfo{}, err
 	}
 
-	if appCount > 1 {
-		return types.LayerInfo{}, fmt.Errorf(
-			"uab contains %d app layers, exactly one is supported", appCount,
-		)
+	return u.metadata.Layers[index].Info, nil
+}
+
+// appLayerIndex 返回应当使用的层在 meta.layers 中的下标。
+//
+// 多个 app 层只支持一个：合法产物里同一应用的不同 module（如 binary/develop）
+// 会产生多个 app 层，这种情况需要重新导出或在后续版本提供显式选择参数。
+func (u *UAB) appLayerIndex() (int, error) {
+	appIndex := -1
+	for i := range u.metadata.Layers {
+		if u.metadata.Layers[i].Info.Kind != "app" {
+			continue
+		}
+		if appIndex >= 0 {
+			return -1, fmt.Errorf(
+				"uab contains %d app layers (%s/%s and %s/%s), exactly one is supported",
+				2,
+				u.metadata.Layers[appIndex].Info.ID, u.metadata.Layers[appIndex].Info.Module,
+				u.metadata.Layers[i].Info.ID, u.metadata.Layers[i].Info.Module,
+			)
+		}
+		appIndex = i
 	}
 
 	if appIndex >= 0 {
-		return u.metadata.Layers[appIndex].Info, nil
+		return appIndex, nil
 	}
 
 	if len(u.metadata.Layers) != 1 {
-		return types.LayerInfo{}, fmt.Errorf(
+		return -1, fmt.Errorf(
 			"couldn't find app layer and runtime-only UAB contains %d layers, expected 1",
 			len(u.metadata.Layers),
 		)
 	}
 
 	if u.metadata.Layers[0].Info.Kind == "runtime" {
-		return u.metadata.Layers[0].Info, nil
+		return 0, nil
 	}
 
-	return types.LayerInfo{}, errors.New("couldn't find app or runtime layer in layers")
+	return -1, errors.New("couldn't find app or runtime layer in layers")
 }
 
 func (u *UAB) AppLayerPath() (string, error) {

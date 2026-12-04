@@ -111,8 +111,8 @@ func MkdirAll(dir *os.File, rel string, perm os.FileMode) (*os.File, error) {
 // name 必须是单个路径组件；始终使用 O_EXCL|O_NOFOLLOW，不会覆盖已有文件，
 // 也不会跟随最后一段上的符号链接。
 func Create(dir *os.File, name string, perm os.FileMode) (*os.File, error) {
-	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
-		return nil, fmt.Errorf("invalid file name %q", name)
+	if err := validateName(name); err != nil {
+		return nil, err
 	}
 
 	fd, err := unix.Openat(int(dir.Fd()), name,
@@ -123,4 +123,45 @@ func Create(dir *os.File, name string, perm os.FileMode) (*os.File, error) {
 	}
 
 	return os.NewFile(uintptr(fd), name), nil
+}
+
+// OpenDir 打开 dir 下名为 name 的子目录。name 必须是单个路径组件，
+// 且不会跟随最后一段上的符号链接。
+func OpenDir(dir *os.File, name string) (*os.File, error) {
+	if err := validateName(name); err != nil {
+		return nil, err
+	}
+
+	fd, err := unix.Openat(int(dir.Fd()), name,
+		unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, &os.PathError{Op: "openat", Path: name, Err: err}
+	}
+
+	return os.NewFile(uintptr(fd), name), nil
+}
+
+// OpenFile 以只读方式打开 dir 下名为 name 的文件。name 必须是单个路径组件，
+// 且不会跟随最后一段上的符号链接。
+func OpenFile(dir *os.File, name string) (*os.File, error) {
+	if err := validateName(name); err != nil {
+		return nil, err
+	}
+
+	fd, err := unix.Openat(int(dir.Fd()), name,
+		unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, &os.PathError{Op: "openat", Path: name, Err: err}
+	}
+
+	return os.NewFile(uintptr(fd), name), nil
+}
+
+// validateName 校验单个路径组件，拒绝空名与分隔符。
+func validateName(name string) error {
+	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
+		return fmt.Errorf("invalid file name %q", name)
+	}
+
+	return nil
 }

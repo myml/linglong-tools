@@ -93,7 +93,18 @@ func checkRun(args CheckArgs) error {
 			return fmt.Errorf("extract file failed: %w", err)
 		}
 
-		root := os.DirFS(dir)
+		// UAB 解压后层目录在 layers/<id>/<module> 下，.layer 解压后 info.json 在根。
+		// 这里按提取器类型定位，避免对 UAB 读不到 info.json。
+		rootDir := dir
+		if uabFile, ok := extractor.(*uab.UAB); ok {
+			appLayerPath, err := uabFile.AppLayerPath()
+			if err != nil {
+				return fmt.Errorf("get app layer path: %w", err)
+			}
+			rootDir = filepath.Join(dir, appLayerPath)
+		}
+
+		root := os.DirFS(rootDir)
 		info, err := loadLayerInfo(root)
 		if err != nil {
 			return err
