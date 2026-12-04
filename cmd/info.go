@@ -106,28 +106,28 @@ func uabInfo(args InfoArgs) error {
 	}
 	defer uab.Close()
 
-	meta := uab.MetaInfo()
-	var info struct {
+	// 层选择与 push/extract 使用同一套策略，避免 info 与它们结论不一致。
+	appInfo, err := uab.AppInfo()
+	if err != nil {
+		return err
+	}
+
+	info := struct {
 		Info     *types.LayerInfo `json:"info"`
 		SignSize uint64           `json:"sign_size,omitempty"`
 		Raw      string           `json:"raw"`
+	}{
+		Info: &appInfo,
 	}
-	for i := range meta.Layers {
-		if meta.Layers[i].Info.Kind == "app" {
-			info.Info = &meta.Layers[i].Info
-			data, err := json.Marshal(info.Info)
-			if err != nil {
-				return fmt.Errorf("marshal app layer info: %w", err)
-			}
-			info.Raw = string(data)
-			break
-		}
+
+	data, err := json.Marshal(appInfo)
+	if err != nil {
+		return fmt.Errorf("marshal app layer info: %w", err)
 	}
+	info.Raw = string(data)
+
 	if uab.HasSign() {
 		info.SignSize = uab.SignSize()
-	}
-	if info.Info == nil {
-		return fmt.Errorf("no app layer found in uab file")
 	}
 	if len(args.FormatOutput) > 0 {
 		template, err := template.New("").Parse(args.FormatOutput)
