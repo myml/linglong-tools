@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/myml/linglong-tools/v2/internal/safepath"
 	"github.com/myml/linglong-tools/v2/pkg/erofs"
 	"github.com/myml/linglong-tools/v2/pkg/tarutils"
 	"github.com/myml/linglong-tools/v2/pkg/types"
@@ -19,6 +20,10 @@ const (
 	bundleKey       = "bundle"
 	signSectionName = "linglong.bundle.sign"
 	signRelPath     = "entries/share/deepin-elf-verify/.elfsign"
+
+	// maxMetaSize 限制 linglong.meta 段的大小。meta 是外部不可信输入，
+	// 过大的段既没有合法用途，也可能被用来耗尽内存。
+	maxMetaSize = 16 << 20
 )
 
 type UAB struct {
@@ -51,6 +56,27 @@ func readMetaInfo(path string) (types.UABFileMetaInfo, error) {
 	section := f.Section(metaSectionName)
 	if section == nil {
 		return meta, fmt.Errorf("no %s section", metaSectionName)
+	}
+
+	if section.Size > maxMetaSize {
+		return meta, fmt.Errorf(
+			"%s section is too large: %d bytes, limit is %d bytes",
+			metaSectionName, section.Size, maxMetaSize,
+		)
+	}
+
+	// 段头同样由攻击者控制，必须确认段完全落在文件内；先做减法避免
+	// section.Offset + section.Size 溢出。
+	fileInfo, err := os.Stat(path)
+	if err != nil {
+		return meta, fmt.Errorf("stat uab file %s: %w", path, err)
+	}
+	fileSize := uint64(fileInfo.Size())
+	if section.Offset > fileSize || section.Size > fileSize-section.Offset {
+		return meta, fmt.Errorf(
+			"%s section is out of bounds: offset %d, size %d, file size %d",
+			metaSectionName, section.Offset, section.Size, fileSize,
+		)
 	}
 
 	data, err := io.ReadAll(section.Open())
@@ -127,12 +153,29 @@ func (u *UAB) Extract(outputDir string) error {
 		return fmt.Errorf("get app layer path error: %w", err)
 	}
 
-	signPath := filepath.Join(outputDir, appLayerPath, signRelPath)
-	if err := os.MkdirAll(signPath, 0o755); err != nil {
-		return fmt.Errorf("mkdir sign path: %w", err)
+	// erofs 解压出的目录树完全由 UAB 内容决定，可能包含指向输出目录之外的
+	// 符号链接。不能直接拼接路径后 MkdirAll，也不能用 os.Open 打开拼接出的
+	// 应用层目录（其祖先可能是逃逸链接）；以 outputDir 为根安全解析整条路径。
+	outputRoot, err := safepath.Open(outputDir)
+	if err != nil {
+		return fmt.Errorf("open output dir %s: %w", outputDir, err)
 	}
+	defer func() { _ = outputRoot.Close() }()
 
-	if err := tarutils.ExtractTar(sign.Open(), signPath); err != nil {
+	appLayerDir := filepath.Join(outputDir, appLayerPath)
+	appLayer, err := outputRoot.MkdirAll(appLayerPath, 0o755)
+	if err != nil {
+		return fmt.Errorf("open app layer dir %s: %w", appLayerDir, err)
+	}
+	defer func() { _ = appLayer.Close() }()
+
+	signDir, err := safepath.MkdirAll(appLayer, signRelPath, 0o755)
+	if err != nil {
+		return fmt.Errorf("create sign dir %s: %w", signRelPath, err)
+	}
+	defer func() { _ = signDir.Close() }()
+
+	if err := tarutils.ExtractTarTo(signDir, sign.Open(), tarutils.DefaultLimits); err != nil {
 		return fmt.Errorf("extract uab sign: %w", err)
 	}
 
@@ -210,10 +253,23 @@ func (u *UAB) SignSize() uint64 {
 }
 
 func (u *UAB) AppInfo() (types.LayerInfo, error) {
+	appCount := 0
+	appIndex := -1
 	for i := range u.metadata.Layers {
 		if u.metadata.Layers[i].Info.Kind == "app" {
-			return u.metadata.Layers[i].Info, nil
+			appCount++
+			appIndex = i
 		}
+	}
+
+	if appCount > 1 {
+		return types.LayerInfo{}, fmt.Errorf(
+			"uab contains %d app layers, exactly one is supported", appCount,
+		)
+	}
+
+	if appIndex >= 0 {
+		return u.metadata.Layers[appIndex].Info, nil
 	}
 
 	if len(u.metadata.Layers) != 1 {
@@ -236,6 +292,14 @@ func (u *UAB) AppLayerPath() (string, error) {
 		return "", err
 	}
 
+	// id / module 会作为目录名使用，必须拒绝空值、分隔符以及 ".." 等取值。
+	if err := safepath.ValidateComponent(info.ID); err != nil {
+		return "", fmt.Errorf("invalid layer id %q: %w", info.ID, err)
+	}
+	if err := safepath.ValidateComponent(info.Module); err != nil {
+		return "", fmt.Errorf("invalid layer module %q: %w", info.Module, err)
+	}
+
 	return filepath.Join("layers", info.ID, info.Module), nil
 }
 
@@ -252,7 +316,7 @@ func (u *UAB) ExtractSign(outputDir string) error {
 		return fmt.Errorf("couldn't find section %s in %s", signSectionName, u.path)
 	}
 
-	if err := tarutils.ExtractTar(sign.Open(), outputDir); err != nil {
+	if err := tarutils.ExtractTarWithLimits(sign.Open(), outputDir, tarutils.DefaultLimits); err != nil {
 		return fmt.Errorf("extract sign data: %w", err)
 	}
 

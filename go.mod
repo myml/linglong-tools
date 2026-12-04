@@ -3,8 +3,10 @@ module github.com/myml/linglong-tools/v2
 go 1.22
 
 require (
+	github.com/cyphar/filepath-securejoin v0.3.6
 	github.com/spf13/cobra v1.9.1
 	github.com/stretchr/testify v1.8.4
+	golang.org/x/sys v0.18.0
 )
 
 require (

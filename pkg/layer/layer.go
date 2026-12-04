@@ -10,10 +10,18 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/myml/linglong-tools/v2/internal/safepath"
 	"github.com/myml/linglong-tools/v2/pkg/erofs"
 	"github.com/myml/linglong-tools/v2/pkg/tarutils"
 	"github.com/myml/linglong-tools/v2/pkg/types"
 )
+
+// 签名数据在 erofs 根目录下的相对路径
+const signRelPath = "entries/share/deepin-elf-verify/.elfsign"
+
+// maxMetaSize 限制 layer 元数据 JSON 的大小。长度字段由文件内容决定，
+// 不设上限时一个声明 4 GiB 的头部就会导致巨量内存分配。
+const maxMetaSize = 16 << 20
 
 // ParseMetaInfo parse layer metainfo
 // layer file format <head(chars 40 byte)> <json payload size(uint32 4 byte)> <json payload(varchar)> <erofs image> <sign data>
@@ -29,6 +37,9 @@ func ParseMetaInfo(r io.Reader) (*types.LayerFileMetaInfo, error) {
 	err = binary.Read(r, binary.LittleEndian, &size)
 	if err != nil {
 		return nil, fmt.Errorf("read info size: %w", err)
+	}
+	if size > maxMetaSize {
+		return nil, fmt.Errorf("layer info is too large: %d bytes, limit is %d bytes", size, maxMetaSize)
 	}
 	_, err = io.CopyN(&buff, r, int64(size))
 	if err != nil {
@@ -112,30 +123,68 @@ func (l *Layer) Extract(outputDir string) error {
 	if err != nil {
 		return fmt.Errorf("extract erofs failed: %w", err)
 	}
-	if l.HasSign() {
-		err = l.ExtractSign(filepath.Join(outputDir, "entries/share/deepin-elf-verify/.elfsign"))
-		if err != nil {
-			return fmt.Errorf("extract sign data failed: %w", err)
-		}
+	if !l.HasSign() {
+		return nil
+	}
+
+	// erofs 镜像由外部提供，可以预置指向任意位置的符号链接。
+	// 这里必须通过 safepath 在 outputDir 内部解析签名目录，不能直接拼接路径。
+	root, err := safepath.Open(outputDir)
+	if err != nil {
+		return fmt.Errorf("open output dir: %w", err)
+	}
+	defer func() { _ = root.Close() }()
+
+	signDir, err := root.MkdirAll(signRelPath, 0o755)
+	if err != nil {
+		return fmt.Errorf("create sign dir: %w", err)
+	}
+	defer func() { _ = signDir.Close() }()
+
+	err = l.extractSignTo(signDir)
+	if err != nil {
+		return fmt.Errorf("extract sign data failed: %w", err)
 	}
 	return nil
 }
 
+// extractSignTo 把紧随 erofs 的签名 tar 解压到已安全打开的目录句柄。
+func (l *Layer) extractSignTo(dir *os.File) error {
+	f, err := l.openSignData()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+
+	return tarutils.ExtractTarTo(dir, f, tarutils.DefaultLimits)
+}
+
 func (l *Layer) ExtractSign(outputDir string) error {
-	f, err := os.Open(l.filepath)
+	f, err := l.openSignData()
 	if err != nil {
-		return fmt.Errorf("open layer file: %w", err)
+		return err
 	}
-	defer f.Close()
-	_, err = f.Seek(l.signOffset, 0)
-	if err != nil {
-		return fmt.Errorf("seek sign data: %w", err)
-	}
-	err = tarutils.ExtractTar(f, outputDir)
+	defer func() { _ = f.Close() }()
+
+	err = tarutils.ExtractTarWithLimits(f, outputDir, tarutils.DefaultLimits)
 	if err != nil {
 		return fmt.Errorf("extract sign data: %w", err)
 	}
 	return nil
+}
+
+// openSignData 打开 layer 文件并定位到签名数据起始位置，调用方负责 Close。
+func (l *Layer) openSignData() (*os.File, error) {
+	f, err := os.Open(l.filepath)
+	if err != nil {
+		return nil, fmt.Errorf("open layer file: %w", err)
+	}
+	_, err = f.Seek(l.signOffset, 0)
+	if err != nil {
+		_ = f.Close()
+		return nil, fmt.Errorf("seek sign data: %w", err)
+	}
+	return f, nil
 }
 
 func (l *Layer) SaveErofs(outputFile string) error {
