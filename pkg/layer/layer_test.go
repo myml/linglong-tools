@@ -130,6 +130,8 @@ func TestLayer(t *testing.T) {
 	assert.True(layer.erofsOffset > int64(headerLen))
 	err = layer.SaveErofs(filepath.Join(workdir, "test2.erofs"))
 	assert.NoError(err)
+	err = layer.SaveBundle(filepath.Join(workdir, "test3.erofs"))
+	assert.NoError(err)
 	// 提取erofs文件
 	extractDir := filepath.Join(workdir, "extract")
 	os.Mkdir(extractDir, 0755)

@@ -59,3 +59,47 @@ func TestNewSquashfsCmdMissing(t *testing.T) {
 	_, err := NewSquashfsCmd()
 	require.ErrorContains(t, err, "unsquashfs not found")
 }
+
+func TestExtractRejectsInvalidRange(t *testing.T) {
+	cmd := &SquashfsCmd{}
+
+	err := cmd.Extract("", "", -1, 0)
+	require.ErrorContains(t, err, "invalid squashfs offset")
+
+	err = cmd.Extract("", "", 0, -1)
+	require.ErrorContains(t, err, "invalid squashfs length")
+}
+
+func TestExtractFailuresWithFakeUnsquashfs(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("sh not found")
+	}
+
+	binDir := t.TempDir()
+	script := filepath.Join(binDir, "unsquashfs")
+	require.NoError(t, os.WriteFile(script, []byte(`#!/bin/sh
+if [ "$1" = "-help-all" ]; then
+	echo "-o[ffset] <bytes>"
+	exit 0
+fi
+echo "simulated failure" >&2
+exit 1
+`), 0o755))
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	cmd, err := NewSquashfsCmd()
+	require.NoError(t, err)
+	require.True(t, cmd.SupportOffset)
+
+	err = cmd.Extract("does-not-matter", t.TempDir(), 0, 0)
+	require.ErrorContains(t, err, "unsquashfs failed")
+
+	cmd.SupportOffset = false
+	err = cmd.Extract(filepath.Join(t.TempDir(), "missing"), t.TempDir(), 0, 0)
+	require.ErrorContains(t, err, "open image file")
+
+	img := filepath.Join(t.TempDir(), "image")
+	require.NoError(t, os.WriteFile(img, []byte("x"), 0o644))
+	err = cmd.Extract(img, t.TempDir(), 0, 10)
+	require.ErrorContains(t, err, "copy image data")
+}

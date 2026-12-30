@@ -108,6 +108,13 @@ func TestExtractSquashfsUAB(t *testing.T) {
 	gotDigest, err := sha256File(exported)
 	require.NoError(t, err)
 	require.Equal(t, wantDigest, gotDigest)
+
+	// SaveErofs 保留为兼容别名。
+	legacy := filepath.Join(dir, "exported-legacy.squashfs")
+	require.NoError(t, u.SaveErofs(legacy))
+	gotDigest, err = sha256File(legacy)
+	require.NoError(t, err)
+	require.Equal(t, wantDigest, gotDigest)
 }
 
 func TestExtractSquashfsRequiresUnsquashfs(t *testing.T) {
