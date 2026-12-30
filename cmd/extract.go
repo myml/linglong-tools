@@ -18,19 +18,19 @@ type ExtractArgs struct {
 	OutputDir  string
 }
 
-// initExtractCmd用于提取layer文件的erofs镜像
+// initExtractCmd用于提取layer/uab文件的文件系统镜像
 func initExtractCmd() *cobra.Command {
 	var extractArgs = ExtractArgs{}
 	extractCmd := cobra.Command{
 		Use:   "extract",
-		Short: "Extract erofs img of linglong layer file or bundle of linglong uab file",
-		Example: `  # Extract erofs to an empty directory
+		Short: "Extract filesystem image or contents from linglong layer/uab file",
+		Example: `  # Extract filesystem contents to an empty directory
   linglong-tools extract -f ./test.uab -d /path/to/dir
   linglong-tools extract -f ./test.layer -d /path/to/dir
-  # output erofs image
+  # output bundle image (EROFS or SquashFS)
   linglong-tools extract -f ./test.uab -o app.img
   linglong-tools extract -f ./test.layer -o app.img
-  # Mount erofs img to /tmp/test
+  # Mount an EROFS image to /tmp/test
   erofsfuse app.img /tmp/test`,
 		Run: func(cmd *cobra.Command, args []string) {
 			err := extractRun(extractArgs)
@@ -74,15 +74,15 @@ func extractRun(args ExtractArgs) error {
 
 type Extracter interface {
 	Extract(outputDir string) error
-	SaveErofs(outputFile string) error
+	SaveBundle(outputFile string) error
 }
 
 func extract(args ExtractArgs, extracter Extracter) error {
-	// 保存erofs镜像文件
+	// 保存 bundle 镜像文件
 	if len(args.OutputFile) > 0 {
-		err := extracter.SaveErofs(args.OutputFile)
+		err := extracter.SaveBundle(args.OutputFile)
 		if err != nil {
-			return fmt.Errorf("save erofs file: %w", err)
+			return fmt.Errorf("save bundle file: %w", err)
 		}
 		return nil
 	}
@@ -90,7 +90,7 @@ func extract(args ExtractArgs, extracter Extracter) error {
 	if args.OutputDir == "" {
 		return errors.New("please specific an output directory")
 	}
-	// 将erofs镜像解压到目录
+	// 将文件系统镜像解压到目录
 	entry, err := os.ReadDir(args.OutputDir)
 	if err != nil {
 		if !errors.Is(err, os.ErrNotExist) {
