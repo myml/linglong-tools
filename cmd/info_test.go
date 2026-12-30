@@ -4,11 +4,14 @@ import (
 	"bytes"
 	"encoding/binary"
 	"encoding/json"
+	"io"
 	"io/ioutil"
 	"log"
 	"os"
+	"path/filepath"
 	"testing"
 
+	"github.com/myml/linglong-tools/v2/internal/testuab"
 	"github.com/myml/linglong-tools/v2/pkg/types"
 	"github.com/stretchr/testify/require"
 )
@@ -75,4 +78,85 @@ func TestInfoRun(t *testing.T) {
 	// 测试format数组越界
 	infoArgs.FormatOutput = "{{ index .Info.Arch 1 }}"
 	assert.Error(InfoRun(infoArgs))
+}
+
+func generateInfoUAB(t *testing.T, format string) string {
+	t.Helper()
+
+	dir := t.TempDir()
+	bundle := filepath.Join(dir, "bundle.img")
+	require.NoError(t, os.WriteFile(bundle, []byte("bundle"), 0o644))
+
+	meta := testuab.TestMetaJSON
+	if format != "" {
+		meta = testuab.MetaJSONWithBundleFormat(format)
+	}
+
+	uabPath, err := testuab.GenerateWithMeta(dir, bundle, meta)
+	require.NoError(t, err)
+	return uabPath
+}
+
+func captureStdout(t *testing.T, fn func() error) (string, error) {
+	t.Helper()
+
+	old := os.Stdout
+	r, w, err := os.Pipe()
+	require.NoError(t, err)
+
+	os.Stdout = w
+	fnErr := fn()
+	closeErr := w.Close()
+	os.Stdout = old
+
+	out, readErr := io.ReadAll(r)
+	require.NoError(t, readErr)
+	require.NoError(t, closeErr)
+	require.NoError(t, r.Close())
+
+	return string(out), fnErr
+}
+
+func TestUABInfoBundleFormat(t *testing.T) {
+	cases := []struct {
+		name      string
+		format    string
+		want      string
+		wantError bool
+	}{
+		{name: "omitted defaults to erofs", want: "erofs"},
+		{name: "erofs", format: "erofs", want: "erofs"},
+		{name: "squashfs", format: "squashfs", want: "squashfs"},
+		{name: "unknown", format: "ext4", wantError: true},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			uabPath := generateInfoUAB(t, c.format)
+
+			out, err := captureStdout(t, func() error {
+				return InfoRun(InfoArgs{InputFile: uabPath})
+			})
+			if c.wantError {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+
+			var got struct {
+				BundleFormat string `json:"bundleFormat"`
+			}
+			require.NoError(t, json.Unmarshal([]byte(out), &got))
+			require.Equal(t, c.want, got.BundleFormat)
+
+			out, err = captureStdout(t, func() error {
+				return InfoRun(InfoArgs{
+					InputFile:    uabPath,
+					FormatOutput: "{{ .BundleFormat }}",
+				})
+			})
+			require.NoError(t, err)
+			require.Equal(t, c.want, out)
+		})
+	}
 }

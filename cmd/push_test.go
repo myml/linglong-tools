@@ -6,12 +6,16 @@ package cmd
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/myml/linglong-tools/v2/internal/testuab"
 	"github.com/myml/linglong-tools/v2/pkg/types"
 	"github.com/stretchr/testify/require"
 )
@@ -129,5 +133,74 @@ func TestPushRunWithTrailingSlash(t *testing.T) {
 			}
 			assert.NoError(PushRun(context.Background(), args))
 		})
+	}
+}
+
+func TestPushSquashfsUAB(t *testing.T) {
+	for _, tool := range []string{"mksquashfs", "unsquashfs", "tar"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skipf("%s not found", tool)
+		}
+	}
+
+	dir := t.TempDir()
+	bundleRoot := filepath.Join(dir, "bundle-root")
+	layerDir := filepath.Join(bundleRoot, "layers", "org.deepin.demo", "binary")
+	require.NoError(t, os.MkdirAll(layerDir, 0o755))
+
+	infoJSON, err := testuab.AppLayerInfoJSON()
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(layerDir, "info.json"), infoJSON, 0o644))
+
+	bundlePath := filepath.Join(dir, "bundle.squashfs")
+	out, err := exec.Command("mksquashfs", bundleRoot, bundlePath, "-noappend", "-no-progress").CombinedOutput()
+	require.NoErrorf(t, err, "mksquashfs failed: %s", out)
+
+	uabPath, err := testuab.GenerateWithMeta(
+		dir,
+		bundlePath,
+		testuab.MetaJSONWithBundleFormat("squashfs"),
+	)
+	require.NoError(t, err)
+
+	const (
+		fakeToken = "jwt_token_xxx"
+		taskID    = "upload_taskid_xxx"
+	)
+	uploaded := make(chan struct{}, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/sign-in":
+			// nolint
+			json.NewEncoder(w).Encode(map[string]interface{}{"data": map[string]string{"token": fakeToken}})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/upload-tasks":
+			// nolint
+			json.NewEncoder(w).Encode(map[string]interface{}{"data": map[string]string{"id": taskID}})
+		case r.Method == http.MethodPut && r.URL.Path == "/api/v1/upload-tasks/"+taskID+"/tar":
+			_, _ = io.Copy(io.Discard, r.Body)
+			uploaded <- struct{}{}
+			w.WriteHeader(http.StatusOK)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/upload-tasks/"+taskID+"/status":
+			// nolint
+			json.NewEncoder(w).Encode(map[string]interface{}{"data": map[string]string{"status": string(UploadTaskStatusComplete)}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	args := PushArgs{
+		File:        uabPath,
+		RepoUrl:     strings.Replace(srv.URL, "http://", "http://test:pwd@", 1),
+		RepoName:    DefaultRepoName,
+		RepoChannel: DefaultChannel,
+	}
+	require.NoError(t, PushRun(context.Background(), args))
+
+	select {
+	case <-uploaded:
+	default:
+		t.Fatal("expected the squashfs UAB layer tar to be uploaded")
 	}
 }

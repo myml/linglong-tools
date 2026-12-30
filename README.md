@@ -27,6 +27,8 @@ linglong-tools info -f ./test.layer --format '{{ .Info.Appid }}'
 linglong-tools info -f ./test.layer --format '{{ index .Info.Arch 0 }}'
 ```
 
+UAB 的 info 输出还会包含 `bundleFormat` 字段，用于表示 bundle 的文件系统格式；未声明时返回 `erofs`。
+
 参数
 
     -f, --file string：指定 Layer 文件的路径。
