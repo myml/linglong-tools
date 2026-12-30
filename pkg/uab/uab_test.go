@@ -92,6 +92,10 @@ func genData(size int) []byte {
 }
 
 func generateMinimalUAB(root string, bundle string) (string, error) {
+	return generateUABWithMeta(root, bundle, testMetaJson)
+}
+
+func generateUABWithMeta(root string, bundle string, metaTemplate string) (string, error) {
 	uabPath := filepath.Join(root, "minimal.uab")
 	file, err := os.Create(uabPath)
 	if err != nil {
@@ -110,7 +114,7 @@ func generateMinimalUAB(root string, bundle string) (string, error) {
 	}
 
 	// 让 meta 声明的 digest 与真实 bundle 一致，否则解压时的完整性校验会拒绝它。
-	metaJSON := strings.Replace(testMetaJson, testMetaDigest, bundleDigest, 1)
+	metaJSON := strings.Replace(metaTemplate, testMetaDigest, bundleDigest, 1)
 
 	var STOffset uint64 = 64
 
@@ -250,7 +254,7 @@ func generateMinimalUAB(root string, bundle string) (string, error) {
 	binary.LittleEndian.PutUint64(sectionHeader[72:], 0)
 	binary.LittleEndian.PutUint64(sectionHeader[80:], 0)
 	binary.LittleEndian.PutUint64(sectionHeader[88:], 64+bundleSize)
-	binary.LittleEndian.PutUint64(sectionHeader[96:], uint64(len(testMetaJson)))
+	binary.LittleEndian.PutUint64(sectionHeader[96:], metaSize)
 	binary.LittleEndian.PutUint32(sectionHeader[104:], 0)
 	binary.LittleEndian.PutUint32(sectionHeader[108:], 0)
 	binary.LittleEndian.PutUint64(sectionHeader[112:], 1)

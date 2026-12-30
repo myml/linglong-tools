@@ -187,6 +187,11 @@ func (l *Layer) openSignData() (*os.File, error) {
 	return f, nil
 }
 
+// SaveBundle 将层中的文件系统镜像保存到 outputFile。
+func (l *Layer) SaveBundle(outputFile string) error {
+	return l.SaveErofs(outputFile)
+}
+
 func (l *Layer) SaveErofs(outputFile string) error {
 	f, err := os.Open(l.filepath)
 	if err != nil {

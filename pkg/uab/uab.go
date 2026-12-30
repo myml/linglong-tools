@@ -12,6 +12,7 @@ import (
 
 	"github.com/myml/linglong-tools/v2/internal/safepath"
 	"github.com/myml/linglong-tools/v2/pkg/erofs"
+	"github.com/myml/linglong-tools/v2/pkg/squashfs"
 	"github.com/myml/linglong-tools/v2/pkg/tarutils"
 	"github.com/myml/linglong-tools/v2/pkg/types"
 )
@@ -19,6 +20,7 @@ import (
 const (
 	metaSectionName = "linglong.meta"
 	bundleKey       = "bundle"
+	bundleFormatKey = "bundleFormat"
 	signSectionName = "linglong.bundle.sign"
 	signRelPath     = "entries/share/deepin-elf-verify/.elfsign"
 
@@ -130,6 +132,25 @@ func (u *UAB) MetaInfo() types.UABFileMetaInfo {
 	return u.metadata
 }
 
+// BundleFormat 返回 bundle 段的文件系统格式。
+// 未声明 bundleFormat 的旧 UAB 按 EROFS 处理。
+func (u *UAB) BundleFormat() (string, error) {
+	format, ok := u.metadata.Sections[bundleFormatKey]
+	if !ok {
+		return types.BundleFormatErofs, nil
+	}
+
+	switch format {
+	case types.BundleFormatErofs, types.BundleFormatSquashfs:
+		return format, nil
+	default:
+		return "", fmt.Errorf(
+			"unsupported bundle format %q, supported formats: %s, %s",
+			format, types.BundleFormatErofs, types.BundleFormatSquashfs,
+		)
+	}
+}
+
 func (u *UAB) openELF() (*elf.File, error) {
 	f, err := elf.Open(u.path)
 	if err != nil {
@@ -170,14 +191,29 @@ func (u *UAB) Extract(outputDir string) error {
 		return err
 	}
 
-	// 解压应用数据
-	fsck, err := erofs.NewErofsCmd()
+	format, err := u.BundleFormat()
 	if err != nil {
-		return fmt.Errorf("create fsck command failed: %w", err)
+		return err
 	}
 
-	if err := fsck.Extract(u.path, outputDir, int64(bundle.Offset), int64(bundle.Size)); err != nil {
-		return fmt.Errorf("extract erofs failed: %w", err)
+	// 解压应用数据
+	switch format {
+	case types.BundleFormatErofs:
+		fsck, err := erofs.NewErofsCmd()
+		if err != nil {
+			return fmt.Errorf("create fsck command failed: %w", err)
+		}
+		if err := fsck.Extract(u.path, outputDir, int64(bundle.Offset), int64(bundle.Size)); err != nil {
+			return fmt.Errorf("extract erofs failed: %w", err)
+		}
+	case types.BundleFormatSquashfs:
+		cmd, err := squashfs.NewSquashfsCmd()
+		if err != nil {
+			return fmt.Errorf("create unsquashfs command failed: %w", err)
+		}
+		if err := cmd.Extract(u.path, outputDir, int64(bundle.Offset), int64(bundle.Size)); err != nil {
+			return fmt.Errorf("extract squashfs failed: %w", err)
+		}
 	}
 	// 解压签名数据
 	sign := f.Section(signSectionName)
@@ -376,7 +412,8 @@ func (u *UAB) ExtractSign(outputDir string) error {
 	return nil
 }
 
-func (u *UAB) SaveErofs(outputFile string) error {
+// SaveBundle 将 bundle 段导出到 outputFile。
+func (u *UAB) SaveBundle(outputFile string) error {
 	f, err := u.openELF()
 	if err != nil {
 		return err
@@ -399,4 +436,10 @@ func (u *UAB) SaveErofs(outputFile string) error {
 	}
 
 	return nil
+}
+
+// SaveErofs 保留旧方法名，实际导出的是 linglong.bundle 段。
+// 新代码应使用 SaveBundle。
+func (u *UAB) SaveErofs(outputFile string) error {
+	return u.SaveBundle(outputFile)
 }

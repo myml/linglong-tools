@@ -113,18 +113,21 @@ linglong-tools delete -r https://repo.linglong.dev -i org.deepin.home -c main -v
 
 ### 提取文件
 
-可使用 linglong-tools extract 命令从 layer/uab 中提取 erofs 镜像文件。
+可使用 linglong-tools extract 命令从 layer/uab 中提取文件系统镜像文件。layer 使用 EROFS；UAB 的 bundle 支持 EROFS 和 SquashFS，extract 会根据 `linglong.meta` 中的 `sections.bundleFormat` 自动选择解压方式，该字段缺省时按 EROFS 处理。
 
 ```bash
 # 可使用output参数指定输出的文件路径
 linglong-tools extract -f ./test.layer -o app.img
+linglong-tools extract -f ./test.uab -o bundle.img
 # 使用erofsfuse可挂载导出的erofs镜像文件
-erofsfuse app.img /mnt/test`
+erofsfuse app.img /mnt/test
 ```
 
-extract 也可以直接将 erofs 镜像内的文件解压到目录
+extract 也可以直接将镜像内的文件解压到目录
 
 ```bash
 linglong-tools extract -f ./test.uab -d /path/to/dir
 linglong-tools extract -f ./test.layer -d /path/to/dir
 ```
+
+解压 SquashFS bundle 需要系统提供 `unsquashfs`（squashfs-tools）。
