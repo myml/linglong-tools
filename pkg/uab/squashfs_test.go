@@ -2,13 +2,12 @@ package uab
 
 import (
 	"encoding/json"
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"testing"
 
+	"github.com/myml/linglong-tools/v2/internal/testuab"
 	"github.com/myml/linglong-tools/v2/pkg/types"
 	"github.com/stretchr/testify/require"
 )
@@ -42,12 +41,7 @@ func TestBundleFormat(t *testing.T) {
 }
 
 func testMetaJSONWithBundleFormat(format string) string {
-	return strings.Replace(
-		testMetaJson,
-		`"bundle": "linglong.bundle"`,
-		fmt.Sprintf(`"bundle": "linglong.bundle",`+"\n"+`        "bundleFormat": %q`, format),
-		1,
-	)
+	return testuab.MetaJSONWithBundleFormat(format)
 }
 
 func testAppLayerInfo(t *testing.T) []byte {

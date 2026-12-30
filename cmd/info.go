@@ -112,12 +112,19 @@ func uabInfo(args InfoArgs) error {
 		return err
 	}
 
+	bundleFormat, err := uab.BundleFormat()
+	if err != nil {
+		return err
+	}
+
 	info := struct {
-		Info     *types.LayerInfo `json:"info"`
-		SignSize uint64           `json:"sign_size,omitempty"`
-		Raw      string           `json:"raw"`
+		Info         *types.LayerInfo `json:"info"`
+		BundleFormat string           `json:"bundleFormat"`
+		SignSize     uint64           `json:"sign_size,omitempty"`
+		Raw          string           `json:"raw"`
 	}{
-		Info: &appInfo,
+		Info:         &appInfo,
+		BundleFormat: bundleFormat,
 	}
 
 	data, err := json.Marshal(appInfo)
